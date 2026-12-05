@@ -5,6 +5,17 @@ a patch (1.0.x) fixes bugs, a minor (1.x.0) adds features without breaking your 
 may need you to do something when you update. Each version is a git tag; the latest release is the stable
 version, `main` can be ahead of it with work in progress.
 
+## Unreleased
+
+### Projects and databases
+
+- **Databases that are not calculable** (a technosphere that is not square, such as an "undefined" EcoSpold database)
+  no longer stop a project from being built. Their processes and products are browsed (inputs, the processes making a
+  product, its users, exchanges) without scores; the other databases of the project are calculated as before.
+- **Direct impacts** of a process (its own exchanges with nature, its supply chain left out), in every impact model:
+  a *Direct* column in the tree and beside *Total* in the *Characterisation* panel, also for processes that are not
+  calculable.
+
 ## 2.0.0 - 2026-12-03
 
 Whole Brightway projects are opened rather than single databases, processes, flows and impact models are edited and

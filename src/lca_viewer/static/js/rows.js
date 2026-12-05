@@ -12,7 +12,7 @@ import { organizeFlows } from "./model-window.js";
 export {
   COLUMNS, columnText, CUTOFF_DEFAULTS, CUTOFF_MODES, cutoffReason, cutoffValue, DEFAULT_COLUMNS, DEFAULT_CUTOFF,
   DEFAULT_RULE_LABELS, DEFAULT_START, DEFAULT_VIEW, defaultRules, defaultStart, defaultView, DISPLAYS, FLOW_TYPES, flowGrouping, flowRulesOf, flowTypeOf, frontier, groupingOf,
-  hasDetails, inOthers, isFlowRow, labelKey, movable, oneGrouping, ORGANIZE, ORGANIZE_FLOWS, ORGANIZE_FLOWS_HINTS,
+  hasDetails, inOthers, isFlowRow, labelKey, movable, NOT_CALCULABLE, oneGrouping, ORGANIZE, ORGANIZE_FLOWS, ORGANIZE_FLOWS_HINTS,
   ORGANIZE_HINTS, organizeLabel, organizing, ownerOf, pick, processGrouping, recordedFields, rowAmount, sectionOf, selectedProcessTotals,
   shareBasisOf, shareOf, shortLabel, splitRows, STEP_OPTIONS, TREE_OPTIONS, withLabels, withOrganize, withoutOthers
 };
@@ -78,9 +78,12 @@ const FLOW_TYPES = {
 };
 // Columns of the list after the process (right-click the headers to choose); ``exchange``: what the exchange of the row
 // says: supplying a process, in the dataset of the process above it; emitting a flow, in the dataset of its emitter
+// Why a process has no score: of a database whose technosphere is not square (``calculable`` false in its metadata)
+const NOT_CALCULABLE = "Not calculable: its database's technosphere is not square (multi-output processes not allocated, products made by several processes), so it has no supply chain to solve. Its exchanges and its direct impacts are there.";
 const COLUMNS = [
   { id: "amount", label: "Amount", width: 130 },
   { id: "impact", label: "Impact", width: 90 },
+  { id: "direct", label: "Direct", width: 90, hint: "Direct impact of the process of the row: its own exchanges with nature (one column of B), for the amount of the row, its supply chain left out; also for a process that is not calculable" },
   { id: "share", label: "Share", width: 150 },
   { id: "comment", label: "Comment", width: 260, exchange: true, hint: "Comment on the exchange of the row: supplying a process (in the dataset of the process above it) or emitting a flow (in the dataset of the process emitting it); i: all of it" },
   { id: "uncertainty", label: "Uncertainty", width: 230, exchange: true, hint: "Uncertainty distribution recorded on the exchange (c: with the pedigree and the rest)",
@@ -282,7 +285,8 @@ function selectedProcessTotals(byId, selection) {
   return {
     count,
     amounts: [...amounts].map(([u, n]) => `${fmtAmount(n)} ${u}`).join(" + "),
-    impact: counted.reduce((sum, r) => sum + r.impacts[0], 0),
+    // none when one has none (a process that is not calculable)
+    impact: counted.some((r) => r.impacts[0] == null) ? null : counted.reduce((sum, r) => sum + r.impacts[0], 0),
   };
 }
 

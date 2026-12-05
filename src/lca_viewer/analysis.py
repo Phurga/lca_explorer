@@ -167,11 +167,11 @@ def _supply(model: BuiltDatabase, product: int, assignment: np.ndarray, n_groups
             cut: np.ndarray | None = None):
     """Operation levels the impacts are attributed from: the supply chain, or under first
     match the supply chain cut below matched activities and at the matched edges (``cut``)."""
-    if rule == "direct":
+    if rule == "direct" or not model.is_calculable(product):  # (not calculable: NotCalculable)
         return model.supply(product, amount)
     demand = np.zeros(model.size)
     demand[product] = amount
-    return _factorized_solver(_cut_inputs(model, assignment < n_groups, cut))(demand)
+    return _factorized_solver(model.solvable(_cut_inputs(model, assignment < n_groups, cut)))(demand)
 
 
 def _activity_values(model: BuiltDatabase, s: np.ndarray, assignment: np.ndarray, n_groups: int, rule: str,
@@ -182,9 +182,16 @@ def _activity_values(model: BuiltDatabase, s: np.ndarray, assignment: np.ndarray
         return s[:, None] * U.T
     return np.where(
         (assignment < n_groups)[:, None],
-        (s * model.diagonal)[:, None] * model.G[:, methods],  # amount of product reaching it × cumulative
+        (s * model.diagonal)[:, None] * _results(model, methods),  # amount of product reaching it × cumulative
         s[:, None] * U.T,  # direct emissions of unmatched activities
     )
+
+
+def _results(model: BuiltDatabase, methods=slice(None)) -> np.ndarray:
+    """The columns ``methods`` of ``G``, 0 for the activities not calculable (NaN in ``G``): a calculable supply chain
+    never reaches them, and 0 times NaN would still be NaN."""
+    G = model.G[:, methods]
+    return G if model.calculable is None else np.where(model.calculable[:, None], G, 0.0)
 
 
 NEVER = np.iinfo(np.int64).max  # the position of what no activity group claims
@@ -246,7 +253,7 @@ def _attribute(model: BuiltDatabase, product: int, groups: dict[str, dict], rule
     own = s - sum(portions, np.zeros(model.size)) if rule == "direct" else s  # under first match the cut edges are not in ``s``
     matched = (assignment < n)[:, None]
     total = _activity_values(model, own, assignment, n, rule, methods)
-    U, G = model.direct_impacts(methods), model.G[:, methods]
+    U, G = model.direct_impacts(methods), _results(model, methods)
     edge_values = {name: (p[:, None] * U.T if rule == "direct" else (p * model.diagonal)[:, None] * G)
                    for name, p in zip(edge_groups, portions)}
     directs = _flow_directs(model, flow_groups, flow_owners or {}, methods)
@@ -257,7 +264,8 @@ def _attribute(model: BuiltDatabase, product: int, groups: dict[str, dict], rule
         direct = directs[h]  # methods x activities
         part = own[:, None] * direct.T
         before = [k for k in range(len(edge_groups)) if flow_place[h] < edge_place[k]]  # exchange groups it takes from
-        cumulative = model.cumulative(direct) if rule == "first_match" and (flow_place[h] < last or before) else None
+        cumulative = (np.nan_to_num(model.cumulative(direct)) if rule == "first_match" and (flow_place[h] < last or before)
+                      else None)
         if rule == "first_match" and flow_place[h] < last:  # before some activity group: its flows in their supply chains
             part = np.where(matched, reaching * cumulative, part)
         flow_own.append(np.where((place > flow_place[h])[:, None], part, 0.0))

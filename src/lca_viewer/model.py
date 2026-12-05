@@ -55,6 +55,10 @@ from .exchange_store import read as _read_exchanges  # noqa: E402
 from .exchange_store import write as _write_exchanges  # noqa: E402
 
 
+class NotCalculable(ValueError):
+    """A result asked of an activity that is not calculable (:attr:`BuiltDatabase.calculable`)."""
+
+
 @dataclass
 class Method:
     """An impact method, as a vector of characterisation factors over ``B`` rows."""
@@ -72,6 +76,10 @@ class BuiltDatabase:
     ``flows`` with the rows of ``B``. ``activities`` must have at least ``name``,
     ``reference_product``, ``location`` and ``unit`` columns. Column ``j``
     produces product ``j`` (square, single-output system).
+
+    Activities can be *not calculable*: those of a database whose technosphere is not square (an "undefined"
+    database, read as a block of nodes by ``project_cache``). Their rows of ``G`` are NaN, their supply chain cannot
+    be solved (:class:`NotCalculable`), but their exchanges and direct impacts (``U``: one column of ``B``) are there.
     """
 
     A: sp.csc_matrix
@@ -89,6 +97,9 @@ class BuiltDatabase:
     """Optional characterisation factors of the methods on flows that are not rows of ``B`` (dropped by the LCA): one
     row per factor with ``method`` (position in ``methods``), ``id``, ``name``, ``categories``, ``unit`` and ``cf``.
     None when not recorded (models built before it, or by importers that do not read the methods' own factors)."""
+    calculable: np.ndarray | None = None
+    """Whether each activity is calculable (bool per activity); None: all of them (also read from a ``calculable``
+    column of ``activities``). The activities of a calculable one never use those of one that is not."""
 
     def __post_init__(self):
         self.A = sp.csc_matrix(self.A, dtype=float)
@@ -102,6 +113,14 @@ class BuiltDatabase:
         self.diagonal = self.A.diagonal()
         if np.any(self.diagonal == 0):
             raise ValueError("A has zero entries on its diagonal")
+        if self.calculable is None and "calculable" in self.activities:
+            self.calculable = self.activities["calculable"].fillna(True).to_numpy(bool)
+        if self.calculable is not None:
+            self.calculable = np.asarray(self.calculable, dtype=bool)
+            if len(self.calculable) != n:
+                raise ValueError("calculable must have one value per activity")
+            if self.calculable.all():
+                self.calculable = None
         self._G = None
         self._g_lock = threading.Lock()
         self._directory = None  # where the model was loaded from: G is kept there too
@@ -145,13 +164,27 @@ class BuiltDatabase:
         large as ``G``. The app uses :meth:`direct` and :meth:`direct_impacts`."""
         return self.direct_impacts()
 
+    def is_calculable(self, j: int) -> bool:
+        return self.calculable is None or bool(self.calculable[j])
+
+    def solvable(self, A: sp.spmatrix) -> sp.spmatrix:
+        """``A`` (of this model's size) with the columns of the activities not calculable made unit columns: what is
+        factorised, so that their block (which may be singular) never stops the solves of the others."""
+        if self.calculable is None:
+            return A
+        keep = sp.diags(self.calculable.astype(float))
+        return sp.csc_matrix(A @ keep + sp.diags((~self.calculable).astype(float)))
+
     def _solve_G(self, CF: sp.csr_matrix) -> np.ndarray:
-        """``(A^T)^-1 (CF B)^T``: the columns of ``G`` of the methods ``CF``, solved by chunks of methods."""
+        """``(A^T)^-1 (CF B)^T``: the columns of ``G`` of the methods ``CF``, solved by chunks of methods (NaN for the
+        activities not calculable)."""
         out = np.empty((self.size, CF.shape[0]))
         step = max(1, G_CHUNK // max(self.size, 1))
         for a in range(0, CF.shape[0], step):
             U = np.asarray((CF[a:a + step] @ self.B).todense())
             out[:, a:a + step] = self.solver.solve_transposed(U.T).reshape(self.size, -1)
+        if self.calculable is not None:
+            out[~self.calculable] = np.nan
         return out
 
     @property
@@ -175,7 +208,7 @@ class BuiltDatabase:
         if self._solver is None:
             with self._solver_lock:
                 if self._solver is None:
-                    self._solver = Solver(self.A)
+                    self._solver = Solver(self.solvable(self.A))
         return self._solver
 
     def _g_meta(self) -> dict | None:
@@ -219,6 +252,9 @@ class BuiltDatabase:
 
     def supply(self, product: int, amount: float = 1.0) -> np.ndarray:
         """Activity operation levels needed for ``amount`` of ``product``."""
+        if not self.is_calculable(product):
+            raise NotCalculable(f"{self.activities['name'].iat[product]} is not calculable: its database's technosphere "
+                                f"is not square")
         demand = np.zeros(self.size)
         demand[product] = amount
         # Factorised once: each functional unit is then one solve, not a new factorisation
@@ -228,8 +264,10 @@ class BuiltDatabase:
         """Cumulative impacts per unit of product (products x columns) of ``direct`` impacts per unit of
         activity operation (columns x activities), as ``G`` is of ``U``: ``(A^T)^-1 direct^T``. Used for
         part of an inventory (a group of flows)."""
-        out = self.solver.solve_transposed(np.asarray(direct, dtype=float).T)
-        return out.reshape(self.size, -1)
+        out = self.solver.solve_transposed(np.asarray(direct, dtype=float).T).reshape(self.size, -1)
+        if self.calculable is not None:
+            out[~self.calculable] = np.nan
+        return out
 
     def add_methods(self, methods: list[Method], unlinked: pd.DataFrame | None = None,
                     columns: np.ndarray | None = None) -> int:

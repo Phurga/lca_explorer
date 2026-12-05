@@ -15,6 +15,7 @@ import { dblUse, listCell, ListColumnsContext, ListView, NameCell, rowHint } fro
 import { Window, windowKeys } from "./windows.js";
 import { datasetMenu, useWorking } from "./edit.js";
 import { ProcessInformation } from "./information.js";
+import { NOT_CALCULABLE } from "./rows.js";
 import { ProcessExchanges } from "./exchanges.js";
 import { DetailRow, InputExchange } from "./exchange-detail.js";
 
@@ -319,7 +320,7 @@ function ProcessWindow({ target, windowKey, win, model, method, methodInfo, rows
   }, [shown, treePanels?.contributionTab, target.index, method, idle]);
   const characterised = characterisation?.index === target.index && characterisation.method === method ? characterisation : null;
   const totals = characterised && totalMethods.filter((k) => k < characterised.totals.cumulative.length)
-    .map((k) => ({ method: k, cumulative: characterised.totals.cumulative[k] }));
+    .map((k) => ({ method: k, cumulative: characterised.totals.cumulative[k], direct: characterised.totals.direct[k] }));
   // Its total impacts in the methods (in a tab's window, the first sub-panel of Contribution; with, there, the multi
   // indicator chart and table of the tab's tree)
   const characterisationNode = info && html`
@@ -334,7 +335,8 @@ function ProcessWindow({ target, windowKey, win, model, method, methodInfo, rows
                       value: (t) => `${methodLabel(model.methods[t.method])} [${model.methods[t.method].unit} / ${unit(info.unit)}]`,
                       tip: (t) => `${model.methods[t.method].name.join(" | ")} [${model.methods[t.method].unit}]: its impact model window`,
                       chip: (t) => (t.method === method ? html`<span class="muted">main</span>` : "") },
-                    { key: "cumulative", label: "Total", kind: "num", title: "Per unit of the product, its whole product system included", value: (t) => t.cumulative },
+                    { key: "cumulative", label: "Total", kind: "num", title: info.calculable === false ? NOT_CALCULABLE : "Per unit of the product, its whole product system included", value: (t) => t.cumulative },
+                    { key: "direct", label: "Direct", kind: "num", title: "Per unit of the product, its own exchanges with nature alone (its supply chain left out)", value: (t) => t.direct },
                   ]} />
                 <//>`}
             </section>
@@ -351,6 +353,7 @@ function ProcessWindow({ target, windowKey, win, model, method, methodInfo, rows
         mark: html`<${ProcessIcon} size=${13} />`,
         name: `${target.direct ? "Direct emissions of " : ""}${renamed || (info ? processTitle(info) : "…")}`,
         chips: html`${info && html`<span class="loc-chip">${info.location}</span>`}
+          ${info?.calculable === false && html`<span class="chip" title=${NOT_CALCULABLE}>not calculable${info.node_type === "product" ? " · product" : ""}</span>`}
           ${staged && html`<span class="chip staged" title=${ctx.preview ? "A change of this process is staged: not in Brightway" : "A change of this process is staged: the tree and the impacts are those of the last build"}>changes staged</span>`}
           ${ctx.preview && info?.previewed && html`<span class="chip previewed" title="These results are those of a preview of the staged changes, not of Brightway">◆ preview</span>`}
           ${editing && locked && html`<span class="chip" title="Its database is locked">🔒 locked</span>`}`,

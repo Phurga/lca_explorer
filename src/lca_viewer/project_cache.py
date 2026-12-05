@@ -238,6 +238,8 @@ def _read_segment(path: Path) -> dict:
             "A": sp.csc_matrix((a["data"], a["indices"], a["indptr"]), shape=(n, n)),
             "link_node": a["link_node"], "link_col": a["link_col"], "link_value": a["link_value"],
             "flow": b["flow"], "flow_col": b["col"], "flow_value": b["value"],
+            # False: its technosphere is not square (``_nonsquare_block``); segments built before are all calculable
+            "calculable": bool(a["calculable"]) if "calculable" in a.files else True,
         }
 
 
@@ -347,8 +349,19 @@ def load(cache, database: str | None = None) -> BuiltDatabase:
         del stored
 
     activities = pd.concat([pd.read_pickle(folder(cache, r) / "activities.pkl") for r in segments], ignore_index=True)
+    calculable = np.ones(n, bool)
+    for r, p, start in zip(segments, parts, starts):
+        if not (p["calculable"] and r.get("calculable", True)):
+            calculable[start:start + p["n"]] = False
+    if not calculable.all():  # columns of the segments not calculable: those of the others filled in
+        activities["calculable"] = calculable
+        activities["node_type"] = (activities["node_type"].fillna("process").astype(str) if "node_type" in activities
+                                   else "process")
+    else:
+        activities = activities.drop(columns=["calculable", "node_type"], errors="ignore")
     model = BuiltDatabase(A=A, B=B, activities=activities, flows=flows, methods=methods,
-                     unlinked=_model_unlinked(project_flows, project_methods, project_unlinked, kept))
+                     unlinked=_model_unlinked(project_flows, project_methods, project_unlinked, kept),
+                     calculable=None if calculable.all() else calculable)
     model._G = G
     model._details_paths = [folder(cache, r) / "details.pkl" for r in segments if (folder(cache, r) / "details.pkl").exists()]
     _, product_ids, product_rows = _lookup(products, np.arange(n, dtype=np.int64))
@@ -622,6 +635,78 @@ class _ExchangeReader:
                 self.pool = None
 
 
+def _nonsquare_block(databases, processes: np.ndarray, own_ids: np.ndarray, product_node: np.ndarray, T: sp.coo_matrix):
+    """The square block that stands for a segment whose technosphere is not square (multi-output processes not
+    allocated, products made by several processes: an "undefined" database). It is not calculable, but its nodes and
+    exchanges can be browsed as those of any segment.
+
+    Its nodes are its processes (the columns of its matrix, first) then its products that are not processes (its
+    rows). The column of a process holds its inputs (as in the matrix) and, on its diagonal, the amount of its reference
+    product (its first production exchange with an amount; 1 when it has none): as in any model, a process row is in
+    units of its reference product. The column of a product holds 1 on its diagonal and, on the row of each process
+    making it, ``-reference / amount``: how much of the process (in units of its reference product) makes one unit of
+    it, 1 for its reference product. So the tree reads process → its inputs (products) → the processes making each, and
+    the users of a product are the processes taking it in.
+
+    ``processes``: the node ids of its processes (``T``'s columns); ``own_ids``: those of every node of its databases;
+    ``product_node``: the node id of each row of ``T``. Returns the node ids, the reference product of each node (of a
+    process: its first production exchange with an amount, else itself; of a product: itself), ``A`` and the inputs
+    from other segments ``(product node id, column, amount)``."""
+    from bw2data.backends import ActivityDataset as AD
+    from bw2data.backends import ExchangeDataset as ED
+
+    k = len(processes)
+    row_nodes = np.unique(product_node[np.isin(product_node, own_ids)])
+    products = row_nodes[~np.isin(row_nodes, processes)]
+    nodes = np.concatenate([processes, products]).astype(np.int64)
+    n = len(nodes)
+    position, _, _ = _lookup(nodes, np.arange(n, dtype=np.int64))
+    id_of = {(d, code): i for d in databases for i, code in AD.select(AD.id, AD.code).where(AD.database == d).tuples()}
+    # Production exchanges, in the order they were written (the reference product of an EcoSpold dataset first)
+    made: list[tuple[int, int, float]] = []
+    for d in databases:
+        query = ED.select(ED.output_code, ED.input_database, ED.input_code, ED.data).where(
+            ED.output_database == d, ED.type == "production").order_by(ED.id)
+        for output_code, input_db, input_code, data in query.tuples().iterator():
+            process, product = id_of.get((d, output_code)), id_of.get((input_db, input_code))
+            if process is not None and product is not None:
+                made.append((process, product, float(data.get("amount") or 0.0)))
+    made_by = pd.DataFrame(made, columns=["process", "product", "amount"]) if made else pd.DataFrame(
+        {"process": np.zeros(0, np.int64), "product": np.zeros(0, np.int64), "amount": np.zeros(0)})
+    made_by = made_by[made_by["process"].isin(processes) & made_by["product"].isin(nodes)]
+    references, diagonal = nodes.copy(), np.ones(n)
+    first = made_by[made_by["amount"] != 0].drop_duplicates("process")
+    at, _ = position(first["process"].to_numpy(np.int64))
+    references[at] = first["product"].to_numpy(np.int64)
+    diagonal[at] = first["amount"].to_numpy()
+
+    # The inputs of each process: its column of the matrix, its production exchanges taken out
+    column_of, _, _ = _lookup(processes.astype(np.int64), np.arange(k, dtype=np.int64))
+    row_of = {int(node): r for r, node in enumerate(product_node)}
+    p_col, _ = column_of(made_by["process"].to_numpy(np.int64))
+    p_row = np.array([row_of.get(int(i), -1) for i in made_by["product"]], dtype=np.int64)
+    kept = p_row >= 0
+    produced = sp.csc_matrix((made_by["amount"].to_numpy()[kept], (p_row[kept], p_col[kept])), shape=T.shape)
+    inputs = (sp.csc_matrix(T) - produced).tocoo()
+    inputs.eliminate_zeros()
+    target, mine = position(product_node[inputs.row])
+    rows = [target[mine], np.arange(n)]
+    cols = [inputs.col[mine].astype(np.int64), np.arange(n)]
+    data = [inputs.data[mine], diagonal]  # (a process that is its own reference product: its production there)
+    # The column of a product: how much of each process making it makes one unit of it
+    others = made_by[(made_by["process"] != made_by["product"]) & (made_by["amount"] != 0)]
+    product_at, _ = position(others["product"].to_numpy(np.int64))
+    process_at, _ = position(others["process"].to_numpy(np.int64))
+    rows.append(process_at)
+    cols.append(product_at)
+    data.append(-diagonal[process_at] / others["amount"].to_numpy())
+    A = sp.csc_matrix((np.concatenate(data), (np.concatenate(rows), np.concatenate(cols))), shape=(n, n))
+    A.sum_duplicates()
+    A.eliminate_zeros()
+    links = (product_node[inputs.row[~mine]], inputs.col[~mine].astype(np.int64), inputs.data[~mine])
+    return nodes, references, A, links
+
+
 def _read_matrices(databases, uses_databases, path: Path, method, log) -> tuple[np.ndarray, dict]:
     """Read the matrices and activities of the segment of ``databases`` from Brightway into ``path`` (its exchanges
     are read apart: :class:`_ExchangeReader`); returns the node ids of its flows, and the databases each of its
@@ -640,7 +725,7 @@ def _read_matrices(databases, uses_databases, path: Path, method, log) -> tuple[
         if node is not None:
             nodes[node] = 1
     lca = bc.LCA(nodes, method=method)
-    lca.load_lci_data()
+    lca.load_lci_data(nonsquare_ok=True)  # a non-square one is read as a block of nodes (:func:`_nonsquare_block`)
     # int64: Brightway 2.5 node ids are 64-bit, and dtype=int is 32-bit on Windows
     activity_ids = np.empty(len(lca.dicts.activity), dtype=np.int64)
     for node_id, col in lca.dicts.activity.items():
@@ -649,17 +734,33 @@ def _read_matrices(databases, uses_databases, path: Path, method, log) -> tuple[
     own_cols = np.flatnonzero(np.isin(activity_ids, own_ids))
     if not len(own_cols):
         raise ValueError(f"{', '.join(databases)} has no processes")
-    own_rows = _product_rows(lca, activity_ids[own_cols])
     product_node = np.empty(len(lca.dicts.product), dtype=np.int64)
     for node_id, row in lca.dicts.product.items():
         product_node[row] = node_id
-    n = len(own_cols)
-    local = np.full(len(product_node), -1, dtype=np.int64)
-    local[own_rows] = np.arange(n)
     T = sp.csc_matrix(lca.technosphere_matrix)[:, own_cols].tocoo()
-    mine = local[T.row] >= 0
-    A = sp.csc_matrix((T.data[mine], (local[T.row[mine]], T.col[mine])), shape=(n, n))
-    A.sum_duplicates()
+    calculable, why = len(lca.dicts.product) == len(lca.dicts.activity), "its technosphere is not square"
+    if calculable:
+        try:
+            own_rows = _product_rows(lca, activity_ids[own_cols])
+        except ValueError as e:  # several processes make the same product, or one makes none
+            calculable, why = False, str(e)
+    if calculable:
+        n = len(own_cols)
+        local = np.full(len(product_node), -1, dtype=np.int64)
+        local[own_rows] = np.arange(n)
+        mine = local[T.row] >= 0
+        A = sp.csc_matrix((T.data[mine], (local[T.row[mine]], T.col[mine])), shape=(n, n))
+        A.sum_duplicates()
+        nodes, references = product_node[own_rows], product_node[own_rows]
+        described = activity_ids[own_cols]  # the processes (each its own row, or making the product of its row)
+        link_node, link_col, link_value = product_node[T.row[~mine]], T.col[~mine], T.data[~mine]
+    else:
+        log(f"{', '.join(databases)}: not calculable, read for browsing ({why}: {len(lca.dicts.activity)} "
+            f"activities, {len(lca.dicts.product)} products)")
+        nodes, references, A, (link_node, link_col, link_value) = _nonsquare_block(
+            databases, activity_ids[own_cols], own_ids, product_node, T)
+        n = len(nodes)
+        described = nodes
     flow_node = np.empty(len(lca.dicts.biosphere), dtype=np.int64)
     for node_id, row in lca.dicts.biosphere.items():
         flow_node[row] = node_id
@@ -667,19 +768,22 @@ def _read_matrices(databases, uses_databases, path: Path, method, log) -> tuple[
 
     path.mkdir(parents=True, exist_ok=True)
     _save_npz(path / "A.npz", n=n, indptr=A.indptr, indices=A.indices, data=A.data,
-                        products=product_node[own_rows], link_node=product_node[T.row[~mine]],
-                        link_col=T.col[~mine].astype(np.int32), link_value=T.data[~mine])
+                        products=nodes, link_node=link_node,
+                        link_col=link_col.astype(np.int32), link_value=link_value, calculable=calculable)
     _save_npz(path / "B.npz", flow=flow_node[Bt.row], col=Bt.col.astype(np.int32), value=Bt.data)
-    own_activities = activity_ids[own_cols]
     flows = np.unique(flow_node[Bt.row])
     rows, cols = T.row, T.col
     del lca, Bt
 
     log(f"Reading {n} activities")
-    activities, records = activity_frame(own_activities, product_node[own_rows])
+    activities, records = activity_frame(described, references)
+    if not calculable:
+        activities["calculable"] = False
+        # what each node is in Brightway: a process (a column of its matrix) or a product (a row)
+        activities["node_type"] = [records[i].get("type") or "process" for i in described]
     activities.to_pickle(path / "activities.pkl")
     with open(path / "details.pkl", "wb") as f:
-        pickle.dump([_details(records[i]) for i in own_activities], f)
+        pickle.dump([_details(records[i]) for i in described], f)
     del records
     # The databases each of its databases takes inputs from: those of the products in its columns of the matrix, the
     # inputs its results are computed from (``depends`` can be out of date: then the segments are made again)
@@ -709,9 +813,17 @@ def _solve_segment(cache: Path, info: dict, record: dict, methods: list[Method],
     missing = [k for k, t in enumerate(tokens) if t not in have]
     seg = _read_segment(path)
     n = seg["n"]
+    by_id = {r["id"]: r for r in info["segments"]}
+    # Not calculable: not square, or using a segment that is not (its rows of G are NaN: no scores)
+    record["calculable"] = seg["calculable"] and all(by_id[u].get("calculable", True) for u in record["uses"])
+    if not record["calculable"]:
+        log(f"{', '.join(record['databases'])}: not calculable, no results to solve")
+        np.save(path / "G.tmp.npy", np.full((n, len(tokens)), np.nan))
+        os.replace(path / "G.tmp.npy", path / "G.npy")
+        _write_json(path / "G.json", {"basis": record["basis"], "methods": tokens, "shape": [n, len(tokens)]})
+        return
     log(f"Solving the results of {', '.join(record['databases'])} "
         f"({n} products, {len(missing)} of {len(tokens)} methods)")
-    by_id = {r["id"]: r for r in info["segments"]}
     tmp = path / "G.tmp.npy"
     out = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.float64, shape=(n, len(tokens)))
     if have:

@@ -19,7 +19,7 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -27,7 +27,7 @@ from .analysis import (OTHER, flow_contribution, flow_contributors, group_contri
                        method_coverage, supply_chain_contribution, uncharacterised)
 from .analysis import compare_methods, direct_emitters, unlinked_flows
 from .codes import location_name
-from .model import BuiltDatabase
+from .model import BuiltDatabase, NotCalculable
 from .query import (CLASSIFICATION, EXCHANGE_FIELDS, EXCHANGE_TYPES, FLOW_EXCHANGE_TYPES, derived_activities, derived_flows, evaluate,
                     field_options, search, search_flows, suggest_values, without_exchange)
 from .tree import Tree
@@ -241,6 +241,28 @@ class LocateRequest(ViewState):
     """With "first_match", the path avoids the supply chains of activities matched by a group."""
 
 
+def _finite(value):
+    """``value`` with its NaN and infinite numbers as None, in its lists and dicts."""
+    if isinstance(value, float):
+        return value if np.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _finite(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite(v) for v in value]
+    return value
+
+
+class _Response(JSONResponse):
+    """JSON whose NaN are null: the scores of activities not calculable (``BuiltDatabase.calculable``), which JSON
+    cannot write. Answers without any are written as before, with nothing more to walk through."""
+
+    def render(self, content) -> bytes:
+        try:
+            return super().render(content)
+        except ValueError:  # "Out of range float values are not JSON compliant"
+            return super().render(_finite(content))
+
+
 def _floats(values: np.ndarray) -> list[float]:
     return [float(v) for v in values]
 
@@ -369,7 +391,12 @@ def _values_by_row(rows: np.ndarray, values: np.ndarray, n: int) -> list[tuple]:
 
 def create_app(model: BuiltDatabase, title: str = "", default_root: str | None = None) -> FastAPI:
     """``default_root`` is ``"activity name|location"``."""
-    app = FastAPI(title="lca_viewer")
+    app = FastAPI(title="lca_viewer", default_response_class=_Response)
+
+    @app.exception_handler(NotCalculable)
+    def not_calculable(request: Request, e: NotCalculable):
+        return JSONResponse({"detail": str(e)}, status_code=409)
+
     # G is read from its cache, or computed (10 s on ecoinvent), before the first tree is asked for. A model loaded from
     # disk does it in a thread, so that the page opens meanwhile; a model in memory (tests) at once.
     if model._directory is not None:
@@ -471,6 +498,9 @@ def create_app(model: BuiltDatabase, title: str = "", default_root: str | None =
         # models built before the column existed have none: not multifunctional as far as they know
         return {"index": int(i), **{f: (None if v is None or pd.isna(v) else str(v)) for f, v in values.items()},
                 "multifunctional": bool(r.get("multifunctional", False)),
+                # of a database whose technosphere is not square: no scores, its nodes processes or products
+                **({"calculable": False, "node_type": str(r.get("node_type") or "process")}
+                   if not model.is_calculable(i) else {}),
                 # a preview: its results are not those of Brightway
                 **({"previewed": True} if previewed is not None and previewed[i] else {})}
 
@@ -507,6 +537,9 @@ def create_app(model: BuiltDatabase, title: str = "", default_root: str | None =
             "rule_flow_query_fields": RULE_FLOW_FIELDS,
             "default_root": describe(root) if root is not None else None,
             "default_method": default_method,
+            # The databases whose technosphere is not square: browsed, not calculable (no scores, direct impacts only)
+            "not_calculable": (sorted(set(activities["database"].astype(str).to_numpy()[~model.calculable]))
+                               if model.calculable is not None and "database" in activities else []),
             # What is not there yet: the exchanges (comments, uncertainty, pedigree), read by the build that opened
             # the model while the tree and the impacts are shown (docs/project-cache.md, *Opening before the exchanges*)
             "pending": ["exchanges"] if model.exchanges_pending else [],
@@ -666,6 +699,10 @@ def create_app(model: BuiltDatabase, title: str = "", default_root: str | None =
             if matched:
                 out["rule"] = matched  # the rule that makes the group or matches the row: its colour, grouped or not
             if r.kind == "process":
+                j = r.node.product
+                # its own exchanges with nature alone (one column of B), for the amount of the row: also when it is
+                # not calculable
+                out["direct"] = _floats(model.direct(j)[methods] * (r.amount / model.diagonal[j]))
                 out["meta"] = meta(r.node.product)
                 out["replaced"] = r.replaced
                 if r.chain:

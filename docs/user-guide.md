@@ -186,6 +186,14 @@ need, to free their memory.
 several databases can read the same: hover a result for its product, process, unit, activity type, location and
 database.
 
+- **Databases that are not calculable** open too: those whose technosphere is not square, such as an "undefined"
+  EcoSpold database (multi-output processes not allocated, products made by several processes, process and product
+  nodes apart). Their processes and their products are listed and opened like any process: a process lists its inputs
+  (products), a product the processes making it (the operation of each that makes one unit of it), and *Used by* the
+  processes taking it in. They have no scores (*–*, and a *not calculable* chip in their window), but their **direct
+  impacts** are there: the *Direct emissions* row of the tree, the *Direct* column of the tree (columns menu: right-click
+  its header) and the *Direct* column beside *Total* in the *Characterisation* panel, in every impact model. The other
+  databases of the project are calculated as usual.
 - Opening a project only reads it. Projects made with Brightway 2
   (bw2data 3) are listed but can't be opened: upgrade them in Activity
   Browser 3 or Brightway 2.5 first.

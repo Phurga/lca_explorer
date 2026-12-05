@@ -11,7 +11,7 @@ import { rowNames } from "./names.js";
 import { COLOR_HINTS, COLOR_MODES, colorHex, colorModeLabel, colorModeOf, groupColors, paletteStamp } from "./colors.js";
 import {
   COLUMNS, columnText, cutoffReason, FLOW_TYPES, flowGrouping, flowTypeOf, groupingOf, hasDetails, inOthers,
-  labelKey, movable, ORGANIZE, ORGANIZE_FLOWS, ORGANIZE_FLOWS_HINTS, ORGANIZE_HINTS, organizeLabel, processGrouping, recordedFields, rowAmount,
+  labelKey, movable, NOT_CALCULABLE, ORGANIZE, ORGANIZE_FLOWS, ORGANIZE_FLOWS_HINTS, ORGANIZE_HINTS, organizeLabel, processGrouping, recordedFields, rowAmount,
   sectionOf, shareOf, shortLabel
 } from "./rows.js";
 import { fieldLabel, FLOW_FIELD_LABELS } from "./query.js";
@@ -66,6 +66,7 @@ function Tree({ rows, rootImpact, shareBasis, selection, onToggle, onSelect, onU
         <colgroup><col />${COLUMNS.filter((c) => shown.has(c.id)).map((c) => html`<col key=${c.id} style=${{ width: `${c.width}px` }} />`)}</colgroup>
         <thead title="Right-click to choose the columns" onContextMenu=${(e) => { e.preventDefault(); setColumnMenu({ x: e.clientX, y: e.clientY }); }}><tr><th>Product</th>
           ${shown.has("amount") && html`<th class="num">Amount</th>`}${shown.has("impact") && html`<th class="num">Impact</th>`}
+          ${shown.has("direct") && html`<th class="num" title=${COLUMNS.find((c) => c.id === "direct").hint}>Direct</th>`}
           ${shown.has("share") && html`<th title=${`Share of ${shareBasis === "parent" ? "parent" : "total"} (switched with the cut-off basis, total | parent)`}>Share of ${shareBasis === "parent" ? "parent" : "total"}</th>`}
           ${extra.map((c) => html`<th key=${c.id} title=${c.hint}>${c.label}</th>`)}</tr></thead>
         <tbody>
@@ -76,7 +77,8 @@ function Tree({ rows, rootImpact, shareBasis, selection, onToggle, onSelect, onU
             const returned = previous.depth > r.depth;
             previous.depth = r.depth;
             const heading = section && (sections.get(r.parent) !== section.key || returned) && (sections.set(r.parent, section.key), section.label);
-            const share = shareOf(r, byId, rootImpact, shareBasis);
+            // none of a process that is not calculable (its score is null), nor below one
+            const share = r.impacts[0] == null || rows[0].impacts[0] == null ? null : shareOf(r, byId, rootImpact, shareBasis);
             const amount = rowAmount(r);
             const [product, name, location] = r.kind === "process" ? r.label.split(" | ") : [r.label];
             return html`
@@ -138,7 +140,8 @@ function Tree({ rows, rootImpact, shareBasis, selection, onToggle, onSelect, onU
                   </div>
                 </td>
                 ${shown.has("amount") && html`<td class="num" title=${amount}>${amount}</td>`}
-                ${shown.has("impact") && html`<td class="num impact">${fmt(r.impacts[0])}</td>`}
+                ${shown.has("impact") && html`<td class="num impact" title=${r.kind === "process" && r.meta?.calculable === false ? NOT_CALCULABLE : undefined}>${fmt(r.impacts[0])}</td>`}
+                ${shown.has("direct") && html`<td class="num">${r.direct ? fmt(r.direct[0]) : ""}</td>`}
                 ${shown.has("share") && html`<td class="impact">
                   <div class="share">
                     <div class="track"><div class="fill ${share < 0 ? "neg" : ""}"

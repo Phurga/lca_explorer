@@ -8,13 +8,17 @@ export {
 };
 
 
+// A number, "–" for none (null: the score of a process that is not calculable)
+const none = (x) => x == null || Number.isNaN(x);
 function fmt(x) {
+  if (none(x)) return "–";
   if (x === 0) return "0";
   const a = Math.abs(x);
   return a >= 1e4 || a < 1e-3 ? x.toExponential(2) : x.toPrecision(3);
 }
 // An amount: three digits at most, so scientific notation below 0.01 and from 1000
 function fmtAmount(x) {
+  if (none(x)) return "–";
   if (x === 0) return "0";
   const a = Math.abs(x);
   return a >= 1e3 || a < 0.01 ? x.toExponential(2) : x.toPrecision(3);
@@ -26,7 +30,7 @@ function fmtAxis(v) {
   if (a >= 1e4 || a < 1e-3) return v.toExponential(2).replace(/\.?0+e/, "e").replace("e+", "e");
   return String(Number(v.toPrecision(3)));
 }
-const pct = (x) => `${(x * 100).toFixed(1)}%`;
+const pct = (x) => (none(x) ? "–" : `${(x * 100).toFixed(1)}%`);
 const truncate = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 const UNITS = {
   kilogram: "kg", "kilowatt hour": "kWh", megajoule: "MJ", "cubic meter": "m3", hectare: "ha",

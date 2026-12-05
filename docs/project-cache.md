@@ -124,6 +124,24 @@ positions one after the other, in the order of the closed set (segments used fir
   expanded rows are dropped. Keying saved views on activity codes ([roadmap.md](roadmap.md), next step 2) removes
   the issue. Adding a database elsewhere in the project moves nothing: a model only holds its closed set.
 
+### Segments that are not calculable
+
+A database whose technosphere is not square (an "undefined" EcoSpold database: multi-output processes not allocated,
+products made by several processes, separate process and product nodes) has no `G`, but can still be browsed. Its
+segment is read as a square block of **nodes** (`_nonsquare_block`): its processes (the columns of its matrix) then its
+products that are not processes (its rows).
+
+- The column of a process holds its inputs, as in the matrix, and 1 on its diagonal (one unit of operation).
+- The column of a product holds 1 on its diagonal and, on the row of each process making it, `-1 / amount` of its
+  production exchange: the operation of that process making one unit of it.
+
+So the tree reads process → products it takes in → processes making each, and a product's users are the processes taking
+it in. Its rows of `G` are NaN (`calculable: false` in `project.json`, and in `A.npz`), and so are those of every
+segment using it. The model's `calculable` marks its activities: their supply chain raises `NotCalculable` (HTTP 409),
+the factorisation takes unit columns for them (their block may be singular), and the server writes their NaN as null.
+Their direct impacts (`U`: one column of `B`, nothing solved) are there as for any activity. A segment is read so when
+Brightway's matrix of its closed set is not square, or when its processes do not have one product each.
+
 ### Files
 
 ```
@@ -136,7 +154,7 @@ data/cache/project-<hash>/              hash of (Brightway folder, project)
     segment.json    its databases, what it uses, the state of its databases (their `modified`)
     A.npz           its own block (by position), the node id of its products, its inputs of other segments'
                     products (node id, column, amount)
-    B.npz           its flows (node id, column, amount)
+    B.npz           its flows (node id, column, amount); A.npz also says whether it is calculable
     G.npy G.json    its rows of G (its products × the project's methods), and what they were solved from
     activities.pkl details.pkl
     exchanges-<k>.sqlite   the exchanges of a run of its activities (rows: node ids), one file per process that read them

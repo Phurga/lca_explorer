@@ -1100,7 +1100,7 @@ function TabTree({ id, info, initial, visible, onSave, onTitle, onOpenTab, onRep
               <button onClick=${() => setSelection(new Set())} aria-label="Clear selection">×</button>
             </div>`}
           <div class="toolbar"><span class="hint">
-            ${root ? `Total: ${fmt(rootImpact)} ${methodInfo.unit}` : ""}
+            ${root ? `Total: ${fmt(data.rows[0]?.impacts[0])} ${methodInfo.unit}` : ""}
           </span>
             ${selectedTotals.count > 0 && html`
               <span class="spacer"></span>
